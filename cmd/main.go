@@ -62,10 +62,15 @@ func main() {
 	authService := service.NewAuthService(userRepo, tokenStore, jwtManager, emailSender, cfg.FrontendURL)
 	authHandler := handler.NewAuthHandler(authService)
 	authMiddleware := middleware.NewAuthMiddleware(jwtManager, tokenStore)
+	corsMiddleware := middleware.NewCORSMiddleware(cfg)
+	healthHandler := handler.NewHealthHandler(db, rdb)
 
 	router := chi.NewRouter()
+	router.Use(corsMiddleware.Handler)
 	router.Use(chimiddleware.Logger)
 	router.Use(chimiddleware.Recoverer)
+
+	router.Get("/health", healthHandler.Health)
 
 	authHandler.RegisterRoutes(router)
 

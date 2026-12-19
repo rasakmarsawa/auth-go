@@ -113,27 +113,27 @@ Setiap fase pengembangan **wajib** diselesaikan satu per satu. Jangan menggabung
 
 ## 5. Roadmap Pengembangan Per Fase
 
-- [ ] **Fase 1: Project Setup, Docker & Konfigurasi**
+- [x] **Fase 1: Project Setup, Docker & Konfigurasi**
   - Target: Struktur folder Go standar, `go.mod`, `Dockerfile`, `docker-compose.yml`, `.env.example`, `.gitignore`, dan package `internal/config`.
   - Commit: `feat(phase-1): setup project structure, docker, and env config`
 
-- [ ] **Fase 2: Database (MySQL), Redis & Migration**
+- [x] **Fase 2: Database (MySQL), Redis & Migration**
   - Target: Koneksi MySQL & Redis dengan healthcheck, file migrasi SQL (`users` dan `auth_logs`) di `migrations/`, serta auto-migrate saat startup.
   - Commit: `feat(phase-2): implement mysql, redis connections and database migrations`
 
-- [ ] **Fase 3: Utilitas Inti (JWT, Bcrypt, Redis Token Store & Response Helper)**
+- [x] **Fase 3: Utilitas Inti (JWT, Bcrypt, Redis Token Store & Response Helper)**
   - Target: Helper bcrypt, JWT Access (15m) & Refresh (1h) dengan `jti`, repository Redis sesuai pola key di `fsd.md`, standar response JSON & konstanta `error_code`, serta unit test dasar.
   - Commit: `feat(phase-3): implement jwt, bcrypt, redis store, and response helpers`
 
-- [ ] **Fase 4: Core Auth API (Register, Login, Refresh, Logout, Me)**
+- [x] **Fase 4: Core Auth API (Register, Login, Refresh, Logout, Me)**
   - Target: Endpoint `/register`, `/login` (rate limit 5x/15m), `/refresh` (token rotation), `/logout` (revoke di Redis), `/me`, dan middleware Bearer JWT + cek Redis.
   - Commit: `feat(phase-4): implement register, login, refresh, logout, and auth middleware`
 
-- [ ] **Fase 5: Password Management & Email Service**
+- [x] **Fase 5: Password Management & Email Service**
   - Target: Pengiriman email SMTP *asynchronous* (goroutine), endpoint `/forgot-password` (rate limit 3x/1h + anti user-enumeration), `/reset-password` (hapus token reset + global logout), dan `/change-password`.
   - Commit: `feat(phase-5): implement forgot password, reset password, change password, and async smtp`
 
-- [ ] **Fase 6: Operational Polish, Health Check & Final Verification**
+- [x] **Fase 6: Operational Polish, Health Check & Final Verification**
   - Target: Endpoint `GET /health`, konfigurasi CORS, audit log ke tabel `auth_logs`, *graceful shutdown* HTTP server, dan dokumentasi `README.md`.
   - Commit: `feat(phase-6): add health check, cors, audit logs, graceful shutdown, and readme`
 
