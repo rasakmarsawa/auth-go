@@ -1,10 +1,22 @@
 package main
 
 import (
+	"context"
 	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"time"
 
 	"auth-go/internal/config"
+	"auth-go/internal/handler"
+	"auth-go/internal/middleware"
 	"auth-go/internal/repository"
+	"auth-go/internal/service"
+	"auth-go/internal/utils"
+
+	"github.com/go-chi/chi/v5"
+	chimiddleware "github.com/go-chi/chi/v5/middleware"
 )
 
 func main() {
@@ -42,5 +54,47 @@ func main() {
 	}
 	log.Println("redis connected")
 
-	log.Println("auth service initialized successfully")
+	userRepo := repository.NewUserRepository(db)
+	tokenStore := repository.NewRedisTokenStore(rdb)
+	jwtManager := utils.NewJWTManager(cfg)
+
+	authService := service.NewAuthService(userRepo, tokenStore, jwtManager)
+	authHandler := handler.NewAuthHandler(authService)
+	authMiddleware := middleware.NewAuthMiddleware(jwtManager, tokenStore)
+
+	router := chi.NewRouter()
+	router.Use(chimiddleware.Logger)
+	router.Use(chimiddleware.Recoverer)
+
+	authHandler.RegisterRoutes(router)
+
+	// Protected routes require valid JWT + Redis check
+	router.Method("POST", "/api/v1/auth/logout", authMiddleware.RequireAuth(http.HandlerFunc(authHandler.Logout)))
+	router.Method("GET", "/api/v1/auth/me", authMiddleware.RequireAuth(http.HandlerFunc(authHandler.Me)))
+
+	srv := &http.Server{
+		Addr:         ":" + cfg.AppPort,
+		Handler:      router,
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		log.Printf("listening on :%s", cfg.AppPort)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("server error: %v", err)
+		}
+	}()
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, os.Interrupt)
+	<-quit
+
+	log.Println("shutting down server...")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Fatalf("server forced to shutdown: %v", err)
+	}
+	log.Println("server exited")
 }

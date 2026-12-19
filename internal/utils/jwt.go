@@ -13,6 +13,12 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+var (
+	ErrTokenExpired  = errors.New("token expired")
+	ErrTokenInvalid  = errors.New("token invalid")
+	ErrTokenRevoked  = errors.New("token revoked")
+)
+
 type TokenPair struct {
 	AccessToken  string
 	RefreshToken string
@@ -34,6 +40,10 @@ func NewJWTManager(cfg *config.Config) *JWTManager {
 		accessTTL:     cfg.JWTAccessTTL,
 		refreshTTL:    cfg.JWTRefreshTTL,
 	}
+}
+
+func (j *JWTManager) AccessTTL() time.Duration {
+	return j.accessTTL
 }
 
 func HashPassword(password string) (string, error) {
@@ -123,9 +133,9 @@ func (j *JWTManager) ValidateToken(tokenString, tokenType string) (*Claims, erro
 	})
 	if err != nil {
 		if errors.Is(err, jwt.ErrTokenExpired) {
-			return nil, fmt.Errorf("%w: token expired", err)
+			return nil, fmt.Errorf("%w", ErrTokenExpired)
 		}
-		return nil, fmt.Errorf("%w: invalid token", err)
+		return nil, fmt.Errorf("%w", ErrTokenInvalid)
 	}
 
 	claims, ok := token.Claims.(jwt.MapClaims)
