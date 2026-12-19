@@ -1,0 +1,7 @@
+.env
+auth-service
+*.exe
+/vendor/
+.idea/
+*.swp
+.DS_Store
