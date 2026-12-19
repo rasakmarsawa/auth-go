@@ -10,6 +10,8 @@ import (
 	"auth-go/internal/utils"
 
 	"github.com/go-chi/chi/v5"
+
+	"auth-go/internal/middleware"
 )
 
 type AuthHandler struct {
@@ -25,6 +27,8 @@ func (h *AuthHandler) RegisterRoutes(r chi.Router) {
 		r.Post("/register", h.Register)
 		r.Post("/login", h.Login)
 		r.Post("/refresh", h.Refresh)
+		r.Post("/forgot-password", h.ForgotPassword)
+		r.Post("/reset-password", h.ResetPassword)
 	})
 }
 
@@ -145,6 +149,79 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	}
 
 	utils.RespondSuccess(w, http.StatusOK, "Data pengguna ditemukan", resp)
+}
+
+func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
+	var req model.ForgotPasswordRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		utils.RespondError(w, http.StatusBadRequest, "payload tidak valid", model.ErrorValidation)
+		return
+	}
+	if req.Email == "" {
+		utils.RespondError(w, http.StatusBadRequest, "email wajib diisi", model.ErrorValidation)
+		return
+	}
+
+	ip := clientIP(r)
+	if appErr := h.svc.ForgotPassword(r.Context(), req.Email, ip, 3); appErr != nil {
+		h.RespondAppError(w, appErr)
+		return
+	}
+
+	// Anti user-enumeration: always return the same generic success message.
+	utils.RespondSuccess(w, http.StatusOK, "Jika email terdaftar, instruksi reset password telah dikirim.", nil)
+}
+
+func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
+	var req model.ResetPasswordRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		utils.RespondError(w, http.StatusBadRequest, "payload tidak valid", model.ErrorValidation)
+		return
+	}
+	if req.ResetToken == "" || req.NewPassword == "" {
+		utils.RespondError(w, http.StatusBadRequest, "reset_token dan new_password wajib diisi", model.ErrorValidation)
+		return
+	}
+	if len(req.NewPassword) < 8 {
+		utils.RespondError(w, http.StatusBadRequest, "password minimal 8 karakter", model.ErrorValidation)
+		return
+	}
+
+	if appErr := h.svc.ResetPassword(r.Context(), req.ResetToken, req.NewPassword); appErr != nil {
+		h.RespondAppError(w, appErr)
+		return
+	}
+
+	utils.RespondSuccess(w, http.StatusOK, "Password berhasil diubah. Silakan login kembali.", nil)
+}
+
+func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	claims := middleware.GetClaims(r)
+	if claims == nil {
+		utils.RespondError(w, http.StatusUnauthorized, "Header Authorization: Bearer <token> tidak ditemukan", model.ErrorTokenMissing)
+		return
+	}
+
+	var req model.ChangePasswordRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		utils.RespondError(w, http.StatusBadRequest, "payload tidak valid", model.ErrorValidation)
+		return
+	}
+	if req.OldPassword == "" || req.NewPassword == "" {
+		utils.RespondError(w, http.StatusBadRequest, "old_password dan new_password wajib diisi", model.ErrorValidation)
+		return
+	}
+	if len(req.NewPassword) < 8 {
+		utils.RespondError(w, http.StatusBadRequest, "password minimal 8 karakter", model.ErrorValidation)
+		return
+	}
+
+	if appErr := h.svc.ChangePassword(r.Context(), claims.UserID, req.OldPassword, req.NewPassword); appErr != nil {
+		h.RespondAppError(w, appErr)
+		return
+	}
+
+	utils.RespondSuccess(w, http.StatusOK, "Password berhasil diperbarui.", nil)
 }
 
 func bearerToken(r *http.Request) string {

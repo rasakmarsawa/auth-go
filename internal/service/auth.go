@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
 	"errors"
 	"net/http"
 
@@ -18,6 +21,8 @@ var (
 	ErrTokenRevoked       = errors.New("token revoked")
 	ErrTokenInvalid       = errors.New("token invalid")
 	ErrTooManyRequests    = errors.New("too many requests")
+	ErrResetTokenInvalid  = errors.New("reset token invalid")
+	ErrOldPasswordMismatch = errors.New("old password mismatch")
 	ErrInternal           = errors.New("internal server error")
 )
 
@@ -40,16 +45,20 @@ func (e *AppError) Unwrap() error {
 }
 
 type AuthService struct {
-	userRepo   *repository.UserRepository
-	tokenStore *repository.RedisTokenStore
-	jwtManager *utils.JWTManager
+	userRepo     *repository.UserRepository
+	tokenStore   *repository.RedisTokenStore
+	jwtManager   *utils.JWTManager
+	emailSender  *EmailSender
+	frontendURL  string
 }
 
-func NewAuthService(userRepo *repository.UserRepository, tokenStore *repository.RedisTokenStore, jwtManager *utils.JWTManager) *AuthService {
+func NewAuthService(userRepo *repository.UserRepository, tokenStore *repository.RedisTokenStore, jwtManager *utils.JWTManager, emailSender *EmailSender, frontendURL string) *AuthService {
 	return &AuthService{
-		userRepo:   userRepo,
-		tokenStore: tokenStore,
-		jwtManager: jwtManager,
+		userRepo:     userRepo,
+		tokenStore:   tokenStore,
+		jwtManager:   jwtManager,
+		emailSender:  emailSender,
+		frontendURL:  frontendURL,
 	}
 }
 
@@ -264,4 +273,123 @@ func (s *AuthService) Me(ctx context.Context, accessToken string) (*model.MeResp
 		FullName: user.FullName,
 		Email:    user.Email,
 	}, nil
+}
+
+func (s *AuthService) ForgotPassword(ctx context.Context, email, ip string, maxAttempts int) *AppError {
+	count, err := s.tokenStore.IncrementForgotRate(ctx, ip)
+	if err != nil {
+		return &AppError{Code: http.StatusInternalServerError, Message: "gagal memeriksa rate limit", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+	if count > int64(maxAttempts) {
+		return &AppError{Code: http.StatusTooManyRequests, Message: "terlalu banyak permintaan reset password, coba lagi nanti", ErrorCode: model.ErrorTooManyRequests}
+	}
+
+	user, err := s.userRepo.GetUserByEmail(ctx, email)
+	if err != nil {
+		return &AppError{Code: http.StatusInternalServerError, Message: "gagal memeriksa akun", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+
+	if user != nil {
+		resetToken := generateResetToken()
+		if err := s.tokenStore.StoreResetToken(ctx, resetToken, user.ID); err != nil {
+			return &AppError{Code: http.StatusInternalServerError, Message: "gagal menyimpan token reset", ErrorCode: model.ErrorInternalServerError, Err: err}
+		}
+		s.emailSender.SendResetPasswordAsync(user.Email, resetToken, s.frontendURL)
+	}
+
+	if err := s.userRepo.InsertAuthLog(ctx, repository.AuthLog{
+		UserID:    func() *string { if user != nil { return &user.ID }; return nil }(),
+		Action:    "FORGOT_PASSWORD",
+		IPAddress: ip,
+		Status:    "SUCCESS",
+	}); err != nil {
+		return &AppError{Code: http.StatusInternalServerError, Message: "gagal mencatat log", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+
+	return nil
+}
+
+func (s *AuthService) ResetPassword(ctx context.Context, resetToken, newPassword string) *AppError {
+	userID, err := s.tokenStore.GetResetTokenUserID(ctx, resetToken)
+	if err != nil {
+		return &AppError{Code: http.StatusBadRequest, Message: "token reset password salah, kedaluwarsa, atau sudah dipakai", ErrorCode: model.ErrorResetTokenInvalid}
+	}
+	if userID == "" {
+		return &AppError{Code: http.StatusBadRequest, Message: "token reset password salah, kedaluwarsa, atau sudah dipakai", ErrorCode: model.ErrorResetTokenInvalid}
+	}
+
+	hash, err := utils.HashPassword(newPassword)
+	if err != nil {
+		return &AppError{Code: http.StatusInternalServerError, Message: "gagal mengenkripsi password", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+
+	if err := s.userRepo.UpdatePassword(ctx, userID, hash); err != nil {
+		if err == sql.ErrNoRows {
+			return &AppError{Code: http.StatusBadRequest, Message: "token reset password salah, kedaluwarsa, atau sudah dipakai", ErrorCode: model.ErrorResetTokenInvalid}
+		}
+		return &AppError{Code: http.StatusInternalServerError, Message: "gagal mengubah password", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+
+	if err := s.tokenStore.DeleteResetToken(ctx, resetToken); err != nil {
+		return &AppError{Code: http.StatusInternalServerError, Message: "gagal menghapus token reset", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+
+	if err := s.tokenStore.RevokeAllUserTokens(ctx, userID); err != nil {
+		return &AppError{Code: http.StatusInternalServerError, Message: "gagal mencabut semua sesi aktif", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+
+	if err := s.userRepo.InsertAuthLog(ctx, repository.AuthLog{
+		UserID: &userID,
+		Action: "RESET_PASSWORD",
+		Status: "SUCCESS",
+	}); err != nil {
+		return &AppError{Code: http.StatusInternalServerError, Message: "gagal mencatat log", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+
+	return nil
+}
+
+func (s *AuthService) ChangePassword(ctx context.Context, userID, oldPassword, newPassword string) *AppError {
+	user, err := s.userRepo.GetUserByID(ctx, userID)
+	if err != nil {
+		return &AppError{Code: http.StatusInternalServerError, Message: "gagal mengambil data pengguna", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+	if user == nil {
+		return &AppError{Code: http.StatusUnauthorized, Message: "pengguna tidak ditemukan", ErrorCode: model.ErrorTokenInvalid}
+	}
+
+	if !utils.CheckPassword(oldPassword, user.PasswordHash) {
+		return &AppError{Code: http.StatusBadRequest, Message: "password lama tidak sesuai", ErrorCode: model.ErrorOldPasswordMismatch}
+	}
+
+	hash, err := utils.HashPassword(newPassword)
+	if err != nil {
+		return &AppError{Code: http.StatusInternalServerError, Message: "gagal mengenkripsi password", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+
+	if err := s.userRepo.UpdatePassword(ctx, userID, hash); err != nil {
+		return &AppError{Code: http.StatusInternalServerError, Message: "gagal mengubah password", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+
+	if err := s.tokenStore.RevokeAllUserTokens(ctx, userID); err != nil {
+		return &AppError{Code: http.StatusInternalServerError, Message: "gagal mencabut semua sesi aktif", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+
+	if err := s.userRepo.InsertAuthLog(ctx, repository.AuthLog{
+		UserID: &userID,
+		Action: "CHANGE_PASSWORD",
+		Status: "SUCCESS",
+	}); err != nil {
+		return &AppError{Code: http.StatusInternalServerError, Message: "gagal mencatat log", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+
+	return nil
+}
+
+func generateResetToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
 }
