@@ -1,0 +1,600 @@
+openapi: 3.0.3
+info:
+  title: Auth Service API
+  description: |
+    Authentication Service API Backend (Go, MySQL, Redis, Docker).
+    Endpoints for registration, login, refresh, logout, password management,
+    email verification gate, and health check.
+  version: 2.1.0
+  contact:
+    name: Auth Service
+servers:
+  - url: http://localhost:8080
+    description: Local development
+  - url: https://api.domain.com
+    description: Production
+tags:
+  - name: auth
+    description: Core authentication endpoints
+  - name: verification
+    description: Email verification gate (FSD2)
+  - name: password
+    description: Password management
+  - name: system
+    description: Operational endpoints
+paths:
+  /api/v1/auth/register:
+    post:
+      tags: [auth]
+      summary: Register a new user (requires email verification credential)
+      operationId: register
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              full_name: Budi Santoso
+              email: budi@example.com
+              password: PasswordKuat123!
+              verification_token: base64url_token
+      responses:
+        '201':
+          description: Registrasi berhasil
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          $ref: '#/components/responses/EmailAlreadyExists'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      summary: Login and obtain access + refresh token pair
+      operationId: login
+      rateLimit:
+        max: 5
+        window: 15 minutes
+        key: IP + email
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: budi@example.com
+              password: PasswordKuat123!
+      responses:
+        '200':
+          description: Login berhasil
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          $ref: '#/components/responses/InvalidCredentials'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [auth]
+      summary: Rotate access + refresh token pair (token rotation)
+      operationId: refresh
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+            example:
+              refresh_token: eyJhbG...
+      responses:
+        '200':
+          description: Token berhasil diperbarui
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          $ref: '#/components/responses/TokenError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      summary: Revoke access + refresh token (single-device logout)
+      operationId: logout
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+            example:
+              refresh_token: eyJhbG...
+      responses:
+        '200':
+          description: Logout berhasil
+        '401':
+          $ref: '#/components/responses/TokenError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/me:
+    get:
+      tags: [auth]
+      summary: Get current authenticated user
+      operationId: me
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Data pengguna ditemukan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '401':
+          $ref: '#/components/responses/TokenError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/forgot-password:
+    post:
+      tags: [password]
+      summary: Request password reset (async email, anti user-enumeration)
+      operationId: forgotPassword
+      rateLimit:
+        max: 3
+        window: 60 minutes
+        key: IP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotPasswordRequest'
+            example:
+              email: budi@example.com
+      responses:
+        '200':
+          description: Jika email terdaftar, instruksi reset password telah dikirim.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/reset-password:
+    post:
+      tags: [password]
+      summary: Reset password using reset token (global logout on success)
+      operationId: resetPassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+            example:
+              reset_token: abc123def456
+              new_password: PasswordBaru123!
+      responses:
+        '200':
+          description: Password berhasil diubah. Silakan login kembali.
+        '400':
+          $ref: '#/components/responses/ResetTokenInvalid'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/change-password:
+    post:
+      tags: [password]
+      summary: Change password with old password verification (auth required)
+      operationId: changePassword
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+            example:
+              old_password: PasswordLama123!
+              new_password: PasswordBaru123!
+      responses:
+        '200':
+          description: Password berhasil diperbarui.
+        '400':
+          $ref: '#/components/responses/OldPasswordMismatch'
+        '401':
+          $ref: '#/components/responses/TokenError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/email-verification/request:
+    post:
+      tags: [verification]
+      summary: Request email verification (magic link + OTP sent via email)
+      operationId: requestEmailVerification
+      rateLimit:
+        cooldownPerEmail: 60 seconds
+        maxSendsPerEmail: 5 per 900 seconds
+        maxRequestsPerIP: 20 per 900 seconds
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailVerificationRequest'
+            example:
+              email: budi@example.com
+      responses:
+        '200':
+          description: Jika email valid, instruksi verifikasi telah dikirim.
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/EmailDeliveryUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /health:
+    get:
+      tags: [system]
+      summary: Health check (MySQL + Redis connectivity)
+      operationId: health
+      responses:
+        '200':
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+              example:
+                status: ok
+                services:
+                  mysql: connected
+                  redis: connected
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Access Token (JWT, 15 menit). Divalidasi terhadap Redis whitelist.
+        Format: `Authorization: Bearer <access_token>`
+
+  schemas:
+    RegisterRequest:
+      type: object
+      required: [full_name, email, password]
+      properties:
+        full_name:
+          type: string
+          example: Budi Santoso
+        email:
+          type: string
+          format: email
+          example: budi@example.com
+        password:
+          type: string
+          format: password
+          minLength: 8
+          example: PasswordKuat123!
+        verification_token:
+          type: string
+          description: Magic link token from email verification (FSD2)
+          example: AbCdEfGhIjKlMnOpQrStUvWxYz1234567890ab
+        otp:
+          type: string
+          description: 6-digit OTP from email verification (FSD2)
+          pattern: '^\d{6}$'
+          example: '042913'
+
+    RegisterResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+          example: Registrasi berhasil
+        data:
+          type: object
+          properties:
+            id:
+              type: string
+              example: 550e8400-e29b-41d4-a716-446655440000
+            full_name:
+              type: string
+              example: Budi Santoso
+            email:
+              type: string
+              example: budi@example.com
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          example: budi@example.com
+        password:
+          type: string
+          format: password
+          example: PasswordKuat123!
+
+    LoginResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+          example: Login berhasil
+        data:
+          type: object
+          properties:
+            access_token:
+              type: string
+              example: eyJhbG...
+            refresh_token:
+              type: string
+              example: eyJhbG...
+            token_type:
+              type: string
+              example: Bearer
+            expires_in:
+              type: integer
+              example: 900
+
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          example: eyJhbG...
+
+    LogoutRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          example: eyJhbG...
+
+    MeResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+          example: Data pengguna ditemukan
+        data:
+          type: object
+          properties:
+            id:
+              type: string
+            full_name:
+              type: string
+            email:
+              type: string
+
+    ForgotPasswordRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+          example: budi@example.com
+
+    ResetPasswordRequest:
+      type: object
+      required: [reset_token, new_password]
+      properties:
+        reset_token:
+          type: string
+          example: abc123def456
+        new_password:
+          type: string
+          format: password
+          minLength: 8
+          example: PasswordBaru123!
+
+    ChangePasswordRequest:
+      type: object
+      required: [old_password, new_password]
+      properties:
+        old_password:
+          type: string
+          format: password
+          example: PasswordLama123!
+        new_password:
+          type: string
+          format: password
+          minLength: 8
+          example: PasswordBaru123!
+
+    EmailVerificationRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+          example: budi@example.com
+
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: ok
+        services:
+          type: object
+          properties:
+            mysql:
+              type: string
+              example: connected
+            redis:
+              type: string
+              example: connected
+
+  responses:
+    ValidationError:
+      description: Payload tidak valid
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            message: format email tidak valid
+            error_code: VALIDATION_ERROR
+
+    InvalidCredentials:
+      description: Email atau password salah
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            message: email atau password salah
+            error_code: AUTH_INVALID_CREDENTIALS
+
+    TokenError:
+      description: Token error (missing, expired, revoked, invalid)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            tokenMissing:
+              value:
+                success: false
+                message: Header Authorization: Bearer <token> tidak ditemukan
+                error_code: AUTH_TOKEN_MISSING
+            tokenExpired:
+              value:
+                success: false
+                message: Access token kedaluwarsa
+                error_code: AUTH_TOKEN_EXPIRED
+            tokenRevoked:
+              value:
+                success: false
+                message: Token valid secara signature, tetapi tidak ada di Redis (sudah logout)
+                error_code: AUTH_TOKEN_REVOKED
+            tokenInvalid:
+              value:
+                success: false
+                message: Format atau signature token tidak valid
+                error_code: AUTH_TOKEN_INVALID
+
+    TooManyRequests:
+      description: Melebihi batas rate limit
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            message: terlalu banyak percobaan, coba lagi nanti
+            error_code: AUTH_TOO_MANY_REQUESTS
+
+    EmailAlreadyExists:
+      description: Email sudah terdaftar
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            message: email sudah terdaftar
+            error_code: AUTH_EMAIL_ALREADY_EXISTS
+
+    ResetTokenInvalid:
+      description: Token reset password salah / kedaluwarsa / sudah dipakai
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            message: token reset password salah, kedaluwarsa, atau sudah dipakai
+            error_code: AUTH_RESET_TOKEN_INVALID
+
+    OldPasswordMismatch:
+      description: Password lama tidak sesuai
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            message: password lama tidak sesuai
+            error_code: AUTH_OLD_PASSWORD_MISMATCH
+
+    EmailDeliveryUnavailable:
+      description: SMTP tidak tersedia / pengiriman gagal
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            message: layanan pengiriman email tidak tersedia
+            error_code: AUTH_EMAIL_DELIVERY_UNAVAILABLE
+
+    InternalError:
+      description: Kesalahan internal server
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            message: Terjadi kesalahan pada server
+            error_code: INTERNAL_SERVER_ERROR
+
+    ErrorResponse:
+      type: object
+      required: [success, message, error_code]
+      properties:
+        success:
+          type: boolean
+          example: false
+        message:
+          type: string
+        error_code:
+          type: string
+
+  security:
+    - bearerAuth: []

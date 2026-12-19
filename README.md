@@ -20,20 +20,47 @@ Authentication Service API Backend built with Go, MySQL, Redis, and Docker.
 ├── internal/
 │   ├── config/                 # Environment configuration
 │   ├── handler/                # HTTP handlers (auth, health)
-│   ├── middleware/             # Auth (JWT + Redis), CORS
+│   ├── middleware/             # Auth (JWT + Redis), CORS, email verification gate
 │   ├── model/                  # DTOs, response structs, error codes
 │   ├── repository/             # MySQL & Redis access
-│   ├── service/                # Auth business logic, async email
-│   └── utils/                  # bcrypt, JWT, response helpers
+│   ├── service/                # Auth business logic, async/sync email
+│   └── utils/                  # bcrypt, JWT, HMAC verification, response helpers
 ├── migrations/                 # SQL migration files
+├── docs/
+│   ├── openapi.yaml            # OpenAPI 3.0 spec (Swagger UI compatible)
+│   └── obsidian/               # Obsidian-compatible markdown notes
+│       ├── 00-Index.md
+│       ├── Architecture.md
+│       ├── API-Endpoints.md
+│       ├── Setup.md
+│       └── Phases.md
 ├── Dockerfile
 ├── docker-compose.yml
 ├── .env.example
 ├── .gitignore
 ├── FSD.md
+├── FSD2.md                     # Email Verification Gate addendum
 ├── AGENTS.md
 └── README.md
 ```
+
+## API Documentation
+
+### OpenAPI / Swagger UI
+The full machine-readable API spec is at `docs/openapi.yaml` (OpenAPI 3.0).  
+Use it with **Swagger UI**:
+- Paste into [Swagger Editor](https://editor.swagger.io/)
+- Or serve locally with Swagger UI pointing at `docs/openapi.yaml`
+
+> Note: Swagger UI is not embedded in the Go binary. Adding `swaggo` Go dependencies requires explicit approval per `AGENTS.md` rule #3 (no new third-party libraries without permission).
+
+### Obsidian Notes
+Obsidian-compatible markdown notes live in `docs/obsidian/`. Open that folder as an Obsidian vault (or add it to an existing vault) for linked notes, graph view, and backlinks:
+- `00-Index.md` — index
+- `Architecture.md` — tech stack, layering, token policy
+- `API-Endpoints.md` — endpoint reference
+- `Setup.md` — local dev setup
+- `Phases.md` — development roadmap
 
 ## API Endpoints
 
@@ -41,7 +68,7 @@ Base path: `/api/v1/auth` (except `GET /health`)
 
 | Method | Endpoint | Auth | Description |
 |--------|----------|------|-------------|
-| POST | `/register` | Public | Register a new user |
+| POST | `/register` | Public + verification gate | Register a new user (requires `verification_token` or `otp`) |
 | POST | `/login` | Public (rate limited 5x/15m) | Login & get token pair |
 | POST | `/refresh` | Public | Rotate access & refresh token |
 | POST | `/logout` | Bearer JWT + Redis | Revoke access & refresh token |
@@ -49,6 +76,7 @@ Base path: `/api/v1/auth` (except `GET /health`)
 | POST | `/forgot-password` | Public (rate limited 3x/1h) | Request password reset (async email) |
 | POST | `/reset-password` | Public | Reset password using token |
 | POST | `/change-password` | Bearer JWT + Redis | Change password (verify old password) |
+| POST | `/email-verification/request` | Public (cooldown 60s/email) | Request email verification: magic link + OTP (sync) |
 | GET | `/health` | Public | Health check (MySQL & Redis) |
 
 ## Standard Response
