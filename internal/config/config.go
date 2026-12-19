@@ -40,6 +40,17 @@ type Config struct {
 	SMTPUser     string
 	SMTPPassword string
 	SMTPFrom     string
+
+	VerificationTTL               time.Duration
+	VerificationResendCoolDownSec int
+	VerificationMaxAttempts       int
+	VerificationGlobalAttemptBudget int
+	VerificationEmailMaxRequests  int
+	VerificationHashSecret        string
+	VerificationIPMaxRequests     int
+	VerificationIPWindowMinutes   int
+	VerificationDeliveryTimeoutSec int
+	VerificationLogFallback       bool
 }
 
 func getenv(key, def string) string {
@@ -62,6 +73,18 @@ func getenvDuration(key string, def time.Duration) time.Duration {
 	if v := os.Getenv(key); v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
 			return d
+		}
+	}
+	return def
+}
+
+func getenvBool(key string, def bool) bool {
+	if v := os.Getenv(key); v != "" {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true", "1", "yes", "on":
+			return true
+		case "false", "0", "no", "off":
+			return false
 		}
 	}
 	return def
@@ -100,10 +123,33 @@ func Load() (*Config, error) {
 		SMTPUser:     getenv("SMTP_USER", ""),
 		SMTPPassword: getenv("SMTP_PASSWORD", ""),
 		SMTPFrom:     getenv("SMTP_FROM", ""),
+
+		VerificationTTL:               getenvDuration("VERIFICATION_TTL", 15*time.Minute),
+		VerificationResendCoolDownSec: getenvInt("VERIFICATION_RESEND_COOLDOWN_SECONDS", 60),
+		VerificationMaxAttempts:       getenvInt("VERIFICATION_MAX_ATTEMPTS", 5),
+		VerificationGlobalAttemptBudget: getenvInt("VERIFICATION_GLOBAL_ATTEMPT_BUDGET", 10),
+		VerificationEmailMaxRequests:  getenvInt("VERIFICATION_EMAIL_MAX_REQUESTS", 5),
+		VerificationHashSecret:        getenv("VERIFICATION_HASH_SECRET", ""),
+		VerificationIPMaxRequests:     getenvInt("VERIFICATION_IP_MAX_REQUESTS", 20),
+		VerificationIPWindowMinutes:   getenvInt("VERIFICATION_IP_WINDOW_MINUTES", 15),
+		VerificationDeliveryTimeoutSec: getenvInt("VERIFICATION_DELIVERY_TIMEOUT_SECONDS", 10),
+		VerificationLogFallback:       getenvBool("VERIFICATION_LOG_FALLBACK", false),
 	}
 
 	if cfg.JWTAccessSecret == "" || cfg.JWTRefreshSecret == "" {
 		return nil, fmt.Errorf("JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be set")
+	}
+
+	if cfg.VerificationHashSecret == "" {
+		return nil, fmt.Errorf("VERIFICATION_HASH_SECRET must be set")
+	}
+
+	if cfg.AppEnv == "production" && cfg.SMTPHost == "" {
+		return nil, fmt.Errorf("SMTP_HOST must be set in production")
+	}
+
+	if cfg.AppEnv == "production" && cfg.VerificationLogFallback {
+		return nil, fmt.Errorf("VERIFICATION_LOG_FALLBACK must not be true in production")
 	}
 
 	return cfg, nil

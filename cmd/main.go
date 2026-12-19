@@ -56,12 +56,14 @@ func main() {
 
 	userRepo := repository.NewUserRepository(db)
 	tokenStore := repository.NewRedisTokenStore(rdb)
+	verificationRepo := repository.NewVerificationRepository(rdb)
 	jwtManager := utils.NewJWTManager(cfg)
-	emailSender := service.NewEmailSender(cfg)
+	emailSender := service.NewEmailSender(cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUser, cfg.SMTPPassword, cfg.SMTPFrom)
 
-	authService := service.NewAuthService(userRepo, tokenStore, jwtManager, emailSender, cfg.FrontendURL)
-	authHandler := handler.NewAuthHandler(authService)
+	authService := service.NewAuthService(userRepo, tokenStore, verificationRepo, jwtManager, emailSender, cfg.FrontendURL)
+	authHandler := handler.NewAuthHandler(authService, cfg)
 	authMiddleware := middleware.NewAuthMiddleware(jwtManager, tokenStore)
+	verificationMiddleware := middleware.NewEmailVerificationMiddleware(verificationRepo, cfg)
 	corsMiddleware := middleware.NewCORSMiddleware(cfg)
 	healthHandler := handler.NewHealthHandler(db, rdb)
 
@@ -72,9 +74,13 @@ func main() {
 
 	router.Get("/health", healthHandler.Health)
 
+	// Public routes (no auth/verification middleware).
 	authHandler.RegisterRoutes(router)
 
-	// Protected routes require valid JWT + Redis check
+	// /register requires email verification credential (consumed by middleware).
+	router.Method("POST", "/api/v1/auth/register", verificationMiddleware.RequireVerification(http.HandlerFunc(authHandler.Register)))
+
+	// Protected routes require valid JWT + Redis check.
 	router.Method("POST", "/api/v1/auth/logout", authMiddleware.RequireAuth(http.HandlerFunc(authHandler.Logout)))
 	router.Method("GET", "/api/v1/auth/me", authMiddleware.RequireAuth(http.HandlerFunc(authHandler.Me)))
 	router.Method("POST", "/api/v1/auth/change-password", authMiddleware.RequireAuth(http.HandlerFunc(authHandler.ChangePassword)))

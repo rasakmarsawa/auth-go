@@ -1,0 +1,2 @@
+ALTER TABLE users
+ADD COLUMN email_verified_at TIMESTAMP NULL DEFAULT NULL AFTER is_active;

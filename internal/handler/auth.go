@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"auth-go/internal/config"
 	"auth-go/internal/model"
 	"auth-go/internal/service"
 	"auth-go/internal/utils"
@@ -16,10 +17,11 @@ import (
 
 type AuthHandler struct {
 	svc *service.AuthService
+	cfg *config.Config
 }
 
-func NewAuthHandler(svc *service.AuthService) *AuthHandler {
-	return &AuthHandler{svc: svc}
+func NewAuthHandler(svc *service.AuthService, cfg *config.Config) *AuthHandler {
+	return &AuthHandler{svc: svc, cfg: cfg}
 }
 
 func (h *AuthHandler) RegisterRoutes(r chi.Router) {
@@ -29,6 +31,7 @@ func (h *AuthHandler) RegisterRoutes(r chi.Router) {
 		r.Post("/refresh", h.Refresh)
 		r.Post("/forgot-password", h.ForgotPassword)
 		r.Post("/reset-password", h.ResetPassword)
+		r.Post("/email-verification/request", h.RequestEmailVerification)
 	})
 }
 
@@ -55,7 +58,8 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, appErr := h.svc.Register(r.Context(), req.FullName, req.Email, req.Password)
+	email := normalizeEmail(req.Email)
+	resp, appErr := h.svc.Register(r.Context(), req.FullName, email, req.Password)
 	if appErr != nil {
 		h.RespondAppError(w, appErr)
 		return
@@ -195,6 +199,28 @@ func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	utils.RespondSuccess(w, http.StatusOK, "Password berhasil diubah. Silakan login kembali.", nil)
 }
 
+func (h *AuthHandler) RequestEmailVerification(w http.ResponseWriter, r *http.Request) {
+	var req model.EmailVerificationRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		utils.RespondError(w, http.StatusBadRequest, "payload tidak valid", model.ErrorValidation)
+		return
+	}
+	if req.Email == "" {
+		utils.RespondError(w, http.StatusBadRequest, "email wajib diisi", model.ErrorValidation)
+		return
+	}
+
+	email := normalizeEmail(req.Email)
+	ip := clientIP(r)
+	if appErr := h.svc.RequestEmailVerification(r.Context(), email, ip, h.cfg); appErr != nil {
+		h.RespondAppError(w, appErr)
+		return
+	}
+
+	// Anti user-enumeration: always return the same generic success message.
+	utils.RespondSuccess(w, http.StatusOK, "Jika email valid, instruksi verifikasi telah dikirim.", nil)
+}
+
 func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r)
 	if claims == nil {
@@ -250,4 +276,8 @@ func clientIP(r *http.Request) string {
 		}
 	}
 	return ip
+}
+
+func normalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
 }

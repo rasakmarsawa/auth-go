@@ -28,13 +28,36 @@ func NewUserRepository(db *sql.DB) *UserRepository {
 	return &UserRepository{db: db}
 }
 
+func (r *UserRepository) DB() *sql.DB {
+	return r.db
+}
+
 func (r *UserRepository) CreateUser(ctx context.Context, fullName, email, passwordHash string) (*model.User, error) {
 	id := generateUUID()
-	query := `INSERT INTO users (id, full_name, email, password_hash) VALUES (?, ?, ?, ?)`
+	query := `INSERT INTO users (id, full_name, email, password_hash, email_verified_at) VALUES (?, ?, ?, ?, NULL)`
 	if _, err := r.db.ExecContext(ctx, query, id, fullName, email, passwordHash); err != nil {
 		return nil, fmt.Errorf("create user: %w", err)
 	}
 	return r.GetUserByID(ctx, id)
+}
+
+func (r *UserRepository) CreateUserInTx(ctx context.Context, tx *sql.Tx, fullName, email, passwordHash string) (*model.User, error) {
+	id := generateUUID()
+	query := `INSERT INTO users (id, full_name, email, password_hash, is_active, email_verified_at) VALUES (?, ?, ?, ?, TRUE, NOW())`
+	if _, err := tx.ExecContext(ctx, query, id, fullName, email, passwordHash); err != nil {
+		return nil, fmt.Errorf("create user in tx: %w", err)
+	}
+	return r.GetUserByID(ctx, id)
+}
+
+func (r *UserRepository) InsertAuthLogInTx(ctx context.Context, tx *sql.Tx, log AuthLog) error {
+	query := `INSERT INTO auth_logs (user_id, action, ip_address, user_agent, status) VALUES (?, ?, ?, ?, ?)`
+	var userID interface{} = nil
+	if log.UserID != nil {
+		userID = *log.UserID
+	}
+	_, err := tx.ExecContext(ctx, query, userID, log.Action, log.IPAddress, log.UserAgent, log.Status)
+	return err
 }
 
 func (r *UserRepository) GetUserByID(ctx context.Context, id string) (*model.User, error) {

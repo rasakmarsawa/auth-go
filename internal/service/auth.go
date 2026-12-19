@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/go-sql-driver/mysql"
+
 	"auth-go/internal/model"
 	"auth-go/internal/repository"
 	"auth-go/internal/utils"
@@ -45,20 +47,22 @@ func (e *AppError) Unwrap() error {
 }
 
 type AuthService struct {
-	userRepo     *repository.UserRepository
-	tokenStore   *repository.RedisTokenStore
-	jwtManager   *utils.JWTManager
-	emailSender  *EmailSender
-	frontendURL  string
+	userRepo        *repository.UserRepository
+	tokenStore      *repository.RedisTokenStore
+	verificationRepo *repository.VerificationRepository
+	jwtManager      *utils.JWTManager
+	emailSender     *EmailSender
+	frontendURL     string
 }
 
-func NewAuthService(userRepo *repository.UserRepository, tokenStore *repository.RedisTokenStore, jwtManager *utils.JWTManager, emailSender *EmailSender, frontendURL string) *AuthService {
+func NewAuthService(userRepo *repository.UserRepository, tokenStore *repository.RedisTokenStore, verificationRepo *repository.VerificationRepository, jwtManager *utils.JWTManager, emailSender *EmailSender, frontendURL string) *AuthService {
 	return &AuthService{
-		userRepo:     userRepo,
-		tokenStore:   tokenStore,
-		jwtManager:   jwtManager,
-		emailSender:  emailSender,
-		frontendURL:  frontendURL,
+		userRepo:          userRepo,
+		tokenStore:        tokenStore,
+		verificationRepo:  verificationRepo,
+		jwtManager:        jwtManager,
+		emailSender:       emailSender,
+		frontendURL:       frontendURL,
 	}
 }
 
@@ -76,12 +80,21 @@ func (s *AuthService) Register(ctx context.Context, fullName, email, password st
 		return nil, &AppError{Code: http.StatusInternalServerError, Message: "gagal mengenkripsi password", ErrorCode: model.ErrorInternalServerError, Err: err}
 	}
 
-	user, err := s.userRepo.CreateUser(ctx, fullName, email, hash)
+	tx, err := s.userRepo.DB().BeginTx(ctx, nil)
 	if err != nil {
+		return nil, &AppError{Code: http.StatusInternalServerError, Message: "gagal memulai transaksi", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+	defer tx.Rollback()
+
+	user, err := s.userRepo.CreateUserInTx(ctx, tx, fullName, email, hash)
+	if err != nil {
+		if isDuplicateEntry(err) {
+			return nil, &AppError{Code: http.StatusConflict, Message: "email sudah terdaftar", ErrorCode: model.ErrorEmailAlreadyExists}
+		}
 		return nil, &AppError{Code: http.StatusInternalServerError, Message: "gagal membuat akun", ErrorCode: model.ErrorInternalServerError, Err: err}
 	}
 
-	if err := s.userRepo.InsertAuthLog(ctx, repository.AuthLog{
+	if err := s.userRepo.InsertAuthLogInTx(ctx, tx, repository.AuthLog{
 		UserID: &user.ID,
 		Action: "REGISTER",
 		Status: "SUCCESS",
@@ -89,11 +102,26 @@ func (s *AuthService) Register(ctx context.Context, fullName, email, password st
 		return nil, &AppError{Code: http.StatusInternalServerError, Message: "gagal mencatat log", ErrorCode: model.ErrorInternalServerError, Err: err}
 	}
 
+	if err := tx.Commit(); err != nil {
+		return nil, &AppError{Code: http.StatusInternalServerError, Message: "gagal menyimpan transaksi", ErrorCode: model.ErrorInternalServerError, Err: err}
+	}
+
 	return &model.RegisterResponse{
 		ID:       user.ID,
 		FullName: user.FullName,
 		Email:    user.Email,
 	}, nil
+}
+
+func isDuplicateEntry(err error) bool {
+	if err == nil {
+		return false
+	}
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) {
+		return mysqlErr.Number == 1062
+	}
+	return false
 }
 
 type LoginResult struct {

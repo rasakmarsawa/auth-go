@@ -13,24 +13,30 @@ type ErrorResponse struct {
 }
 
 const (
-	ErrorValidation            = "VALIDATION_ERROR"
-	ErrorResetTokenInvalid     = "AUTH_RESET_TOKEN_INVALID"
-	ErrorOldPasswordMismatch   = "AUTH_OLD_PASSWORD_MISMATCH"
-	ErrorInvalidCredentials    = "AUTH_INVALID_CREDENTIALS"
-	ErrorTokenMissing          = "AUTH_TOKEN_MISSING"
-	ErrorTokenExpired          = "AUTH_TOKEN_EXPIRED"
-	ErrorTokenRevoked          = "AUTH_TOKEN_REVOKED"
-	ErrorTokenInvalid          = "AUTH_TOKEN_INVALID"
-	ErrorEmailAlreadyExists    = "AUTH_EMAIL_ALREADY_EXISTS"
-	ErrorTooManyRequests       = "AUTH_TOO_MANY_REQUESTS"
-	ErrorInternalServerError   = "INTERNAL_SERVER_ERROR"
+	ErrorValidation                   = "VALIDATION_ERROR"
+	ErrorResetTokenInvalid            = "AUTH_RESET_TOKEN_INVALID"
+	ErrorOldPasswordMismatch          = "AUTH_OLD_PASSWORD_MISMATCH"
+	ErrorInvalidCredentials           = "AUTH_INVALID_CREDENTIALS"
+	ErrorTokenMissing                 = "AUTH_TOKEN_MISSING"
+	ErrorTokenExpired                 = "AUTH_TOKEN_EXPIRED"
+	ErrorTokenRevoked                 = "AUTH_TOKEN_REVOKED"
+	ErrorTokenInvalid                 = "AUTH_TOKEN_INVALID"
+	ErrorEmailAlreadyExists           = "AUTH_EMAIL_ALREADY_EXISTS"
+	ErrorTooManyRequests              = "AUTH_TOO_MANY_REQUESTS"
+	ErrorInternalServerError          = "INTERNAL_SERVER_ERROR"
+	ErrorEmailDeliveryUnavailable     = "AUTH_EMAIL_DELIVERY_UNAVAILABLE"
+	ErrorAuthVerificationRequired     = "AUTH_VERIFICATION_REQUIRED"
+	ErrorAuthVerificationInvalid      = "AUTH_VERIFICATION_INVALID"
+	ErrorAuthVerificationExpired      = "AUTH_VERIFICATION_EXPIRED"
 )
 
 // Register request/response
 type RegisterRequest struct {
-	FullName string `json:"full_name" validate:"required"`
-	Email    string `json:"email" validate:"required,email"`
-	Password string `json:"password" validate:"required,min=8"`
+	FullName         string `json:"full_name"`
+	Email            string `json:"email"`
+	Password         string `json:"password"`
+	VerificationToken string `json:"verification_token"`
+	OTP              string `json:"otp"`
 }
 
 type RegisterResponse struct {
@@ -71,6 +77,11 @@ type ForgotPasswordRequest struct {
 type ResetPasswordRequest struct {
 	ResetToken   string `json:"reset_token" validate:"required"`
 	NewPassword  string `json:"new_password" validate:"required,min=8"`
+}
+
+// Email verification request
+type EmailVerificationRequest struct {
+	Email string `json:"email"`
 }
 
 // Change password request
